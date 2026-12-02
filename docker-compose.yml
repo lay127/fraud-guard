@@ -38,10 +38,7 @@ services:
       start_period: 10s
 
   # API Gateway (Pessoa 2): autenticação JWT, rate limit e roteamento.
-  # TODO(Pessoa 2): criar services/gateway/Dockerfile expondo a porta 8000
-  # com /readyz, e então tirar a linha "profiles".
   gateway:
-    profiles: ["servicos"]
     build: ./services/gateway
     image: fraud-guard/gateway:0.1.0
     environment:
@@ -54,8 +51,8 @@ services:
     depends_on:
       inference:
         condition: service_healthy
-      api:
-        condition: service_healthy
+      # api:
+      #   condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz', timeout=2)"]
       interval: 10s
