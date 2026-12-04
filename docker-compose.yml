@@ -62,10 +62,9 @@ services:
 
   # Serviço de Transações / API de pedidos: recebe lotes (POST /lotes),
   # grava no db_transacoes e publica no tópico do Kafka.
-  # TODO(Pessoa 2 ou 3): criar services/api/Dockerfile expondo a porta 8000
+  # (Pessoa 3): criar services/api/Dockerfile expondo a porta 8000
   # com /readyz, e então tirar a linha "profiles".
-  api:
-    profiles: ["servicos"]
+    api:
     build: ./services/api
     image: fraud-guard/api:0.1.0
     environment:
@@ -86,13 +85,13 @@ services:
 
   # Worker de Fraude (Pessoa 3): consome o tópico de lotes (consumer group),
   # pede o score à inferência e grava o resultado no db_predicoes.
-  # TODO(Pessoa 3): criar services/worker/Dockerfile e então tirar a linha
+  # (Pessoa 3): criar services/worker/Dockerfile e então tirar a linha
   # "profiles". O worker não tem HTTP; se quiser healthcheck, use um arquivo
   # de heartbeat (ex.: test: ["CMD", "test", "-f", "/tmp/worker-alive"]).
-  worker:
-    profiles: ["servicos"]
+    worker:
     build: ./services/worker
     image: fraud-guard/worker:0.1.0
+    restart: unless-stopped
     environment:
       DATABASE_URL: postgresql://${PREDICOES_DB_USER}:${PREDICOES_DB_PASSWORD}@predicoes-db:5432/predicoes
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
@@ -107,6 +106,12 @@ services:
         condition: service_completed_successfully
       inference:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/worker-alive"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
   # ---------------------------------------------------------------------------
   # Infraestrutura
