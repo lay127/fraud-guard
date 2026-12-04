@@ -7,9 +7,6 @@
 # Só as portas de entrada são publicadas no host; os serviços se encontram
 # pelo nome na rede do Compose (cache:6379, kafka:9092, transacoes-db:5432,
 # predicoes-db:5432, inference:8000).
-#
-# Os serviços gateway, api e worker estão no perfil "servicos" e só sobem
-# com --profile servicos, depois que cada um tiver o seu Dockerfile.
 name: fraud-guard
 
 services:
@@ -51,8 +48,8 @@ services:
     depends_on:
       inference:
         condition: service_healthy
-      # api:
-      #   condition: service_healthy
+      api:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz', timeout=2)"]
       interval: 10s
@@ -62,9 +59,7 @@ services:
 
   # Serviço de Transações / API de pedidos: recebe lotes (POST /lotes),
   # grava no db_transacoes e publica no tópico do Kafka.
-  # (Pessoa 3): criar services/api/Dockerfile expondo a porta 8000
-  # com /readyz, e então tirar a linha "profiles".
-    api:
+  api:
     build: ./services/api
     image: fraud-guard/api:0.1.0
     environment:
@@ -85,10 +80,8 @@ services:
 
   # Worker de Fraude (Pessoa 3): consome o tópico de lotes (consumer group),
   # pede o score à inferência e grava o resultado no db_predicoes.
-  # (Pessoa 3): criar services/worker/Dockerfile e então tirar a linha
-  # "profiles". O worker não tem HTTP; se quiser healthcheck, use um arquivo
-  # de heartbeat (ex.: test: ["CMD", "test", "-f", "/tmp/worker-alive"]).
-    worker:
+  # Sem HTTP: o healthcheck confere o arquivo de heartbeat /tmp/worker-alive.
+  worker:
     build: ./services/worker
     image: fraud-guard/worker:0.1.0
     restart: unless-stopped

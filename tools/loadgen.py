@@ -15,8 +15,19 @@ import urllib.request
 
 def worker(url, deadline, unique, latencies, errors, lock):
     while time.monotonic() < deadline:
-        text = f"sample {random.randrange(unique)}"
-        body = json.dumps({"text": text}).encode()
+        # Transação no formato do FraudGuard; "unique" limita quantas contas
+        # diferentes existem (menos contas = mais acertos no cache).
+        n = random.randrange(unique)
+        body = json.dumps({
+            "transaction_id": f"load-{time.monotonic_ns()}",
+            "account_id": f"acc-{n}",
+            "amount": float(10 + n % 900),
+            "timestamp": "2026-01-01T00:00:00Z",
+            "merchant": "Loja Teste",
+            "merchant_category": "mercado",
+            "channel": "pos",
+            "location": "Belo Horizonte-BR",
+        }).encode()
         request = urllib.request.Request(
             url, data=body, headers={"Content-Type": "application/json"}
         )

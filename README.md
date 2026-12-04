@@ -11,9 +11,9 @@ real) ou enviadas em **lotes assíncronos** para reanálise em segundo plano. O
 serviço de inferência escala conforme a carga, o histórico de predições fica
 persistido e resultados repetidos são servidos do cache.
 
-> Status: **Checkpoint 2** (serviços no Docker Compose). Infraestrutura
-> (Kafka, PostgreSQL e Redis) e inferência prontas; gateway, API de
-> transações e worker em implementação.
+> Status: **Checkpoint 2** (serviços no Docker Compose). Gateway,
+> inferência, API de transações e worker rodam no Compose com Kafka,
+> PostgreSQL e Redis.
 
 ## Stack
 
@@ -69,30 +69,41 @@ cria os tópicos e só então sobem os serviços que dependem deles.
 | `kafka-init` | --- | --- | Cria os tópicos `transacoes.lote` (3 partições) e `transacoes.lote.dlq` e termina |
 | `transacoes-db` (PostgreSQL 17) | --- | `transacoes-db:5432` | `db_transacoes`, dono: Serviço de Transações |
 | `predicoes-db` (PostgreSQL 17) | --- | `predicoes-db:5432` | `db_predicoes`, dono: Worker de Fraude |
-| `gateway` | 8080 | `gateway:8000` | API Gateway (perfil `servicos`) |
-| `api` | --- | `api:8000` | Serviço de Transações (perfil `servicos`) |
-| `worker` | --- | --- | Worker de Fraude (perfil `servicos`) |
-
-Os três últimos ficam no perfil `servicos` até terem Dockerfile. Para subir
-tudo junto: `docker compose --profile servicos up -d --build --wait`. Quando
-um serviço estiver pronto, basta tirar a linha `profiles` dele no
-`docker-compose.yml`.
+| `gateway` | 8080 | `gateway:8000` | API Gateway: `/api/v1/predict` (síncrono) e `/api/v1/lotes` (assíncrono) |
+| `api` | --- | `api:8000` | Serviço de Transações: grava o lote no `db_transacoes` e publica no Kafka |
+| `worker` | --- | --- | Worker de Fraude: consome o tópico, chama a inferência e grava no `db_predicoes` |
 
 ### Testes rápidos
 
 ```sh
-# Inferência
-curl -s localhost:8000/predict -H 'Content-Type: application/json' \
-     -d '{"text": "exemplo"}'
-python3.12 tools/loadgen.py --duration 20
+# Uma transação de exemplo
+TX='{"transaction_id":"tx-1","account_id":"acc-42","amount":250.0,"timestamp":"2026-12-04T10:00:00Z","merchant":"Supermercado Central","merchant_category":"mercado","channel":"pos","location":"Belo Horizonte-BR"}'
+
+# Fluxo síncrono pelo gateway (a 2ª chamada volta com "cached": true)
+curl -s localhost:8080/api/v1/predict -H 'Content-Type: application/json' -d "$TX"
+curl -s localhost:8080/api/v1/predict -H 'Content-Type: application/json' -d "$TX"
+
+# Fluxo assíncrono: gateway -> API -> Kafka -> worker -> db_predicoes
+curl -s localhost:8080/api/v1/lotes -H 'Content-Type: application/json' \
+     -d '{"lote_id":"demo-1","transacoes":['"$TX"']}'          # 202 publicado
+curl -s localhost:8080/api/v1/lotes -H 'Content-Type: application/json' \
+     -d '{"lote_id":"demo-1","transacoes":['"$TX"']}'          # 200 ja_recebido (idempotente)
+docker compose exec predicoes-db psql -U predicoes -d predicoes \
+     -c 'select lote_id, transaction_id, decision, risk_score, cached from predicoes'
+
+# Geradores de carga (pelo gateway; ver --help)
+python3.12 tools/loadgen_lotes.py --lotes 50 --tamanho 20 --prefixo carga
+python3.12 tools/loadgen_lotes.py --modo predict --total 500 --concurrency 16
+python3.12 tools/loadgen.py --duration 20     # direto na inferência (HPA)
 
 # Redis (a senha vem do .env)
 docker compose exec cache redis-cli ping
 
-# Kafka: listar tópicos, publicar e consumir uma mensagem
+# Kafka: listar tópicos; uma mensagem inválida publicada direto no tópico
+# é recusada pelo worker e vai para a DLQ
 docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
 echo '{"lote_id":"teste"}' | docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 --topic transacoes.lote
-docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic transacoes.lote --from-beginning --max-messages 1
+docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic transacoes.lote.dlq --from-beginning --max-messages 1
 
 # PostgreSQL
 docker compose exec transacoes-db psql -U transacoes -d transacoes -c 'select 1'
@@ -126,8 +137,7 @@ KRaft, sem ZooKeeper, o que mantém o Compose leve.
 
 ### Checkpoint 2
 
-A tag `checkpoint-2` marca o commit demonstrado em sala. Ela deve ser criada
-quando gateway, API e worker estiverem rodando no Compose:
+A tag `checkpoint-2` marca o commit demonstrado em sala:
 
 ```sh
 git tag -a checkpoint-2 -m "Checkpoint 2: serviços no Docker Compose"
