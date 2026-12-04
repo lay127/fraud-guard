@@ -1,0 +1,5 @@
+fastapi==0.143.2
+uvicorn==0.54.0
+aiokafka==0.15.0
+asyncpg==0.32.0
+prometheus-client==0.26.0
