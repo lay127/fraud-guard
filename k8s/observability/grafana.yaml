@@ -1,0 +1,165 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-provisioning
+data:
+  datasources.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus:9090
+        isDefault: true
+        editable: true
+
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: "FraudGuard"
+        orgId: 1
+        folder: ""
+        type: file
+        disableDeletion: false
+        updateIntervalSeconds: 10
+        options:
+          path: /var/lib/grafana/dashboards
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-fraudguard
+data:
+  fraudguard.json: |
+    {
+      "title": "FraudGuard - Observabilidade",
+      "uid": "fraudguard-obs",
+      "timezone": "browser",
+      "refresh": "5s",
+      "schemaVersion": 39,
+      "panels": [
+        {
+          "id": 1,
+          "title": "Taxa de Requisições (RPS - Gateway)",
+          "type": "timeseries",
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+          "targets": [
+            {
+              "expr": "sum by (route, status) (rate(gateway_requests_total[1m]))",
+              "legendFormat": "{{route}} [{{status}}]"
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "title": "Taxa de Erros / Fallback / 401",
+          "type": "timeseries",
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+          "targets": [
+            {
+              "expr": "sum by (status) (rate(gateway_requests_total{status!=\"200\"}[1m]))",
+              "legendFormat": "status={{status}}"
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "title": "Latência Gateway (p50 e p95)",
+          "type": "timeseries",
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+          "fieldConfig": { "defaults": { "unit": "s" } },
+          "targets": [
+            {
+              "expr": "histogram_quantile(0.50, sum by (le, route) (rate(gateway_request_latency_seconds_bucket[1m])))",
+              "legendFormat": "p50 {{route}}"
+            },
+            {
+              "expr": "histogram_quantile(0.95, sum by (le, route) (rate(gateway_request_latency_seconds_bucket[1m])))",
+              "legendFormat": "p95 {{route}}"
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "title": "Réplicas Ativas - Inference (HPA)",
+          "type": "timeseries",
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+          "fieldConfig": { "defaults": { "min": 0, "decimals": 0 } },
+          "targets": [
+            {
+              "expr": "count(up{job=\"inference\"} == 1)",
+              "legendFormat": "Réplicas Inference"
+            }
+          ]
+        }
+      ]
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  labels:
+    app: grafana
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: grafana
+  template:
+    metadata:
+      labels:
+        app: grafana
+    spec:
+      containers:
+        - name: grafana
+          image: grafana/grafana:11.2.0
+          env:
+            - name: GF_SECURITY_ADMIN_USER
+              value: "admin"
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              value: "admin"
+            - name: GF_AUTH_ANONYMOUS_ENABLED
+              value: "true"
+            - name: GF_AUTH_ANONYMOUS_ORG_ROLE
+              value: "Viewer"
+          ports:
+            - name: http
+              containerPort: 3000
+          volumeMounts:
+            - name: provisioning
+              mountPath: /etc/grafana/provisioning/datasources/datasources.yaml
+              subPath: datasources.yaml
+            - name: provisioning
+              mountPath: /etc/grafana/provisioning/dashboards/dashboards.yaml
+              subPath: dashboards.yaml
+            - name: dashboard
+              mountPath: /var/lib/grafana/dashboards
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 300m
+              memory: 384Mi
+      volumes:
+        - name: provisioning
+          configMap:
+            name: grafana-provisioning
+        - name: dashboard
+          configMap:
+            name: grafana-dashboard-fraudguard
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  labels:
+    app: grafana
+spec:
+  selector:
+    app: grafana
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
