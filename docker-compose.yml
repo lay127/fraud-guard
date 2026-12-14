@@ -34,7 +34,7 @@ services:
       retries: 5
       start_period: 10s
 
-  # API Gateway (Pessoa 2): autenticação JWT, rate limit e roteamento.
+  # API Gateway: autenticação JWT, rate limit e roteamento.
   gateway:
     build: ./services/gateway
     image: fraud-guard/gateway:0.1.0
@@ -78,7 +78,7 @@ services:
       retries: 5
       start_period: 10s
 
-  # Worker de Fraude (Pessoa 3): consome o tópico de lotes (consumer group),
+  # Worker de Fraude: consome o tópico de lotes (consumer group),
   # pede o score à inferência e grava o resultado no db_predicoes.
   # Sem HTTP: o healthcheck confere o arquivo de heartbeat /tmp/worker-alive.
   worker:
