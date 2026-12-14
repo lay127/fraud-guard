@@ -1,0 +1,17 @@
+# metrics-server v0.8.1 (manifesto oficial, versionado para não depender de
+# rede na demonstração) + --kubelet-insecure-tls, necessário no kind porque
+# o certificado do kubelet é autoassinado. Base de dados do HPA e do kubectl top.
+#   kubectl apply -k k8s/addons/metrics-server
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - components.yaml
+patches:
+  - target:
+      kind: Deployment
+      name: metrics-server
+      namespace: kube-system
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --kubelet-insecure-tls

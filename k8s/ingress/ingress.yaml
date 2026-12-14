@@ -1,0 +1,36 @@
+# Entrada HTTP do cluster: tudo vai para o API Gateway, o único serviço
+# exposto. Controlador: Traefik (k8s/addons/traefik-values.yaml), escolhido
+# porque o ingress-nginx foi aposentado em 2026 e o Traefik é mantido e
+# implementa Ingress e Gateway API.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: fraud-guard
+  labels:
+    app: gateway
+spec:
+  ingressClassName: traefik
+  rules:
+    - http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: gateway
+                port:
+                  name: http
+          - path: /healthz
+            pathType: Exact
+            backend:
+              service:
+                name: gateway
+                port:
+                  name: http
+          - path: /readyz
+            pathType: Exact
+            backend:
+              service:
+                name: gateway
+                port:
+                  name: http

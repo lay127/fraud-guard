@@ -11,9 +11,9 @@ real) ou enviadas em **lotes assíncronos** para reanálise em segundo plano. O
 serviço de inferência escala conforme a carga, o histórico de predições fica
 persistido e resultados repetidos são servidos do cache.
 
-> Status: **Checkpoint 2** (serviços no Docker Compose). Gateway,
-> inferência, API de transações e worker rodam no Compose com Kafka,
-> PostgreSQL e Redis.
+> Status: **rumo à entrega final**. Os serviços rodam no Docker Compose
+> (Checkpoint 2) e no Kubernetes (kind), com Kafka, PostgreSQL, Redis,
+> Ingress, ConfigMap/Secret e HPA na inferência.
 
 ## Stack
 
@@ -111,8 +111,8 @@ docker compose exec predicoes-db psql -U predicoes -d predicoes -c 'select 1'
 ```
 
 Para parar: `docker compose down` (ou `docker compose down -v` para apagar os
-dados). Instruções de Kubernetes e cuidados comuns estão em
-[docs/starter-kit.md](docs/starter-kit.md).
+dados). Para o Kubernetes, veja a seção
+[Como implantar (Kubernetes)](#como-implantar-kubernetes).
 
 ### Segredos e versões
 
@@ -143,6 +143,187 @@ A tag `checkpoint-2` marca o commit demonstrado em sala:
 git tag -a checkpoint-2 -m "Checkpoint 2: serviços no Docker Compose"
 git push origin checkpoint-2
 ```
+
+## Como implantar (Kubernetes)
+
+Tudo roda num cluster **kind** de um nó, no namespace `fraud-guard`: os 4
+serviços, Kafka, os 2 PostgreSQL e o Redis. A entrada é por **Ingress**
+(Traefik) em `http://localhost/`. A inferência escala com **HPA**, que lê a
+CPU pelo **metrics-server**.
+
+### Manifestos
+
+```
+k8s/
+├── kustomization.yaml        # ponto de entrada: kubectl apply -k k8s/
+├── kind-config.yaml          # cluster kind (NodePort 30080 -> porta 80 do host)
+├── secret.env.example        # modelo do Secret (copie para secret.env, fora do Git)
+├── base/
+│   ├── namespace.yaml
+│   └── configmap.yaml        # configuração não sensível (fraud-guard-config)
+├── data/
+│   ├── redis.yaml            # Deployment + Service "cache"
+│   ├── kafka.yaml            # StatefulSet KRaft + PVC + Services kafka / kafka-headless
+│   ├── kafka-init-job.yaml   # Job que cria transacoes.lote (3 partições) e a DLQ
+│   ├── transacoes-db.yaml    # StatefulSet PostgreSQL + PVC (dono: api)
+│   └── predicoes-db.yaml     # StatefulSet PostgreSQL + PVC (dono: worker)
+├── apps/
+│   ├── inference.yaml        # Deployment + Service
+│   ├── inference-hpa.yaml    # HPA: 2 a 5 réplicas, alvo de 60% de CPU
+│   ├── gateway.yaml          # Deployment + Service
+│   ├── api.yaml              # Deployment + Service (+ initContainer wait-for-topic)
+│   ├── worker.yaml           # Deployment (+ initContainer wait-for-topic)
+│   └── wait_for_topic.py     # script do initContainer (vira ConfigMap)
+├── ingress/
+│   └── ingress.yaml          # /api, /healthz, /readyz -> gateway
+└── addons/
+    ├── metrics-server/       # manifesto oficial v0.8.1 + --kubelet-insecure-tls
+    └── traefik-values.yaml   # valores do chart Helm do Traefik
+```
+
+| Recurso | Tipo | Probes | requests / limits |
+|---|---|---|---|
+| `inference` | Deployment (2 a 5 via HPA) | liveness `/healthz`, readiness `/readyz` (Redis) | 100m/64Mi · 500m/192Mi |
+| `gateway` | Deployment | liveness `/healthz`, readiness `/readyz` (inferência) | 50m/64Mi · 500m/192Mi |
+| `api` | Deployment | liveness `/healthz`, readiness `/readyz` (PostgreSQL) | 50m/64Mi · 500m/192Mi |
+| `worker` | Deployment | liveness: heartbeat com menos de 30 s | 50m/64Mi · 500m/192Mi |
+| `cache` (Redis) | Deployment | `redis-cli ping` | 25m/32Mi · 250m/96Mi |
+| `kafka` | StatefulSet + PVC 1Gi | startup/readiness/liveness TCP 9092 | 200m/400Mi · 1/640Mi |
+| `transacoes-db`, `predicoes-db` | StatefulSet + PVC 1Gi | `pg_isready` | 50m/64Mi · 500m/256Mi |
+| `kafka-init` | Job | --- | 50m/128Mi · 500m/320Mi |
+
+Os valores são enxutos de propósito: o cluster foi testado num notebook com
+4 GB de RAM.
+
+**Decisões:**
+
+- **ConfigMap e Secret.** A configuração vai no ConfigMap `fraud-guard-config`
+  e as credenciais no Secret `fraud-guard-secrets`, que o Kustomize gera a
+  partir de `k8s/secret.env` (no `.gitignore`). Nenhuma senha aparece nos
+  manifestos versionados. A `DATABASE_URL` e o `REDIS_URL` são montados no
+  próprio pod a partir do Secret (`$(DB_USER):$(DB_PASSWORD)@...`). O sufixo
+  de hash no nome do Secret reinicia os pods quando um valor muda.
+- **Ordem de subida.** O `depends_on` do Compose vira um Job (`kafka-init`)
+  mais um initContainer na `api` e no `worker`, que esperam o tópico existir.
+  Assim o consumidor não sobe antes do tópico, já que o auto-create está
+  desligado.
+- **Kafka.** Usa `enableServiceLinks: false`. Sem isso, o Service `kafka` faz
+  o Kubernetes injetar `KAFKA_PORT=tcp://...`, que a imagem `apache/kafka` lê
+  como configuração, e o broker não sobe. As probes são TCP, porque o
+  `kafka-broker-api-versions.sh` abre uma JVM a cada execução.
+- **Worker.** A liveness confere a *idade* do heartbeat. Um worker travado é
+  reiniciado. No Compose só se conferia se o arquivo existia.
+- **Ingress com Traefik.** O ingress-nginx foi aposentado em março de 2026. O
+  Traefik é mantido e implementa Ingress e Gateway API. Só o gateway fica
+  exposto; os demais serviços são `ClusterIP`.
+- **HPA.** Usa `autoscaling/v2` com 60% de CPU sobre `requests.cpu=100m`. Sobe
+  até 2 pods a cada 30 s e desce 1 pod a cada 30 s, depois de 2 min de
+  estabilização.
+
+### Pré-requisitos
+
+Docker, `kubectl`, [kind](https://kind.sigs.k8s.io/) e
+[helm](https://helm.sh/). No Windows:
+`winget install Kubernetes.kind Helm.Helm` (o `kubectl` vem com o Docker
+Desktop). Python 3 para os testes de carga.
+
+### Passo a passo
+
+Com `make` (Linux, macOS, WSL ou Git Bash com make):
+
+```sh
+make k8s-up          # cluster + build + imagens + addons + apply + espera
+make k8s-test        # testes de fumaça
+make k8s-hpa-test    # carga + kubectl get hpa -w
+make k8s-down        # apaga o cluster
+```
+
+Sem `make`, os mesmos passos com `kubectl apply -k`:
+
+```sh
+# 1. Cluster kind (porta 80 do host -> Ingress)
+kind create cluster --config k8s/kind-config.yaml
+
+# 2. Imagens do grupo (tag fixa 0.1.0, nunca :latest) carregadas no nó
+docker compose build inference gateway api worker
+kind load docker-image fraud-guard/inference:0.1.0 fraud-guard/gateway:0.1.0 \
+     fraud-guard/api:0.1.0 fraud-guard/worker:0.1.0 --name fraud-guard
+#    Com pouca RAM no host, use a importação por streaming no lugar do kind load:
+#    docker save fraud-guard/inference:0.1.0 fraud-guard/gateway:0.1.0 fraud-guard/api:0.1.0 fraud-guard/worker:0.1.0 \
+#      | docker exec -i fraud-guard-control-plane ctr -n k8s.io images import --all-platforms -
+
+# 3. Addons: metrics-server (para o HPA) e Traefik (controlador de Ingress)
+kubectl apply -k k8s/addons/metrics-server
+helm repo add traefik https://traefik.github.io/charts
+helm upgrade --install traefik traefik/traefik --version 43.2.0 \
+     -n traefik --create-namespace -f k8s/addons/traefik-values.yaml --wait
+
+# 4. Segredos (o arquivo real não é versionado)
+cp k8s/secret.env.example k8s/secret.env      # e troque os valores
+
+# 5. Aplicação
+kubectl apply -k k8s/
+kubectl -n fraud-guard wait --for=condition=complete job/kafka-init --timeout=300s
+kubectl -n fraud-guard get pods,svc,ingress,hpa,pvc
+```
+
+### Testes
+
+```sh
+sh tools/k8s_smoke.sh     # pods prontos, Ingress, fluxo síncrono + cache,
+                          # lote assíncrono + idempotência, DLQ, ConfigMap/Secret, HPA
+```
+
+Os mesmos testes do Compose também funcionam trocando `localhost:8080` por
+`localhost`:
+
+```sh
+TX='{"transaction_id":"tx-1","account_id":"acc-42","amount":250.0,"timestamp":"2026-12-04T10:00:00Z","merchant":"Supermercado Central","merchant_category":"mercado","channel":"pos","location":"Belo Horizonte-BR"}'
+curl -s localhost/api/v1/predict -H 'Content-Type: application/json' -d "$TX"
+curl -s localhost/api/v1/lotes -H 'Content-Type: application/json' -d '{"lote_id":"k8s-1","transacoes":['"$TX"']}'
+kubectl -n fraud-guard exec predicoes-db-0 -- psql -U predicoes -d predicoes \
+     -c 'select lote_id, transaction_id, decision, risk_score from predicoes'
+```
+
+**HPA.** Em um terminal, `kubectl -n fraud-guard get hpa inference -w`. Em
+outro, rode a carga pelo Ingress (com muitas contas, para não cair no cache):
+
+```sh
+python tools/loadgen_lotes.py --url http://localhost --modo predict \
+       --total 20000 --concurrency 16 --contas 100000
+kubectl -n fraud-guard top pods
+```
+
+As réplicas sobem de 2 até 5 enquanto a CPU passa de 60% e voltam a 2 cerca
+de 2 min depois que a carga acaba.
+
+**Resiliência:**
+
+```sh
+kubectl -n fraud-guard delete pod -l app=inference          # Deployment recria
+kubectl -n fraud-guard scale deploy/cache --replicas=0       # inferência fica NotReady;
+curl -s localhost/api/v1/predict -H 'Content-Type: application/json' -d "$TX"  # gateway usa fallback-rule-v1
+kubectl -n fraud-guard scale deploy/cache --replicas=1
+kubectl -n fraud-guard delete pod predicoes-db-0             # dados ficam no PVC
+```
+
+### Problemas comuns
+
+- **Pod em `ErrImagePull`:** a imagem não foi carregada no nó (passo 2) ou a
+  tag mudou. Confira com
+  `docker exec fraud-guard-control-plane crictl images | grep fraud`.
+- **HPA com `<unknown>`:** o metrics-server ainda está subindo (cerca de
+  1 min) ou falta o `--kubelet-insecure-tls`.
+- **Porta 80 ocupada no host:** mude `hostPort` em `k8s/kind-config.yaml` (ex.:
+  8081) e recrie o cluster.
+- **Pouca memória:** o conjunto usa cerca de 1,8 GB dentro do Docker, mais o
+  plano de controle do kind. Use uma máquina com **8 GB de RAM ou mais**. Num
+  notebook de 4 GB o apiserver não responde a tempo e os componentes do
+  cluster reiniciam em loop. Alternativa: GitHub Codespaces (4 núcleos /
+  16 GB), onde docker, kind e kubectl funcionam do mesmo jeito.
+- **controller-manager/scheduler reiniciando** ("leaderelection lost"): é a
+  mesma falta de recurso. O `kind-config.yaml` já desliga a eleição de líder,
+  que não faz sentido com um nó só.
 
 ## Marcos
 

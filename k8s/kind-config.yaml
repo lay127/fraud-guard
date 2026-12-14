@@ -1,0 +1,30 @@
+# Cluster kind de um nó (control-plane também roda os pods), pensado para
+# máquinas com pouca RAM. O NodePort 30080 do Traefik é publicado na porta 80
+# do host, então o Ingress responde em http://localhost/.
+#
+#   kind create cluster --config k8s/kind-config.yaml
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: fraud-guard
+nodes:
+  - role: control-plane
+    # Com um só nó, eleição de líder não serve para nada, e em máquinas com
+    # pouca RAM o apiserver demora mais de 5 s para renovar o lease: o
+    # controller-manager e o scheduler perdem a liderança e reiniciam em
+    # loop (nenhum pod é criado). Por isso a eleição fica desligada.
+    kubeadmConfigPatches:
+      - |
+        kind: ClusterConfiguration
+        apiVersion: kubeadm.k8s.io/v1beta4
+        controllerManager:
+          extraArgs:
+            - name: leader-elect
+              value: "false"
+        scheduler:
+          extraArgs:
+            - name: leader-elect
+              value: "false"
+    extraPortMappings:
+      - containerPort: 30080   # Traefik "web" (HTTP)
+        hostPort: 80
+        protocol: TCP

@@ -1,0 +1,28 @@
+# Configuração não sensível, compartilhada pelos serviços (envFrom).
+# Credenciais ficam no Secret fraud-guard-secrets (gerado de k8s/secret.env).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fraud-guard-config
+data:
+  LOG_LEVEL: "INFO"
+
+  # Inferência
+  MODEL_VERSION: "mock-1.0.0"
+  CPU_WORK_MS: "20"
+  CACHE_TTL_SECONDS: "300"
+
+  # Endereços internos (DNS dos Services no namespace fraud-guard)
+  INFERENCE_URL: "http://inference:8000"
+  TRANSACOES_URL: "http://api:8000"
+  REDIS_HOST: "cache"
+  REDIS_PORT: "6379"
+
+  # Kafka (KRaft, um nó)
+  KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+  KAFKA_TOPIC_LOTES: "transacoes.lote"
+  KAFKA_TOPIC_DLQ: "transacoes.lote.dlq"
+  KAFKA_TOPIC_LOTES_PARTITIONS: "3"
+  KAFKA_CONSUMER_GROUP: "worker-fraude"
+  # Não é segredo: identifica o cluster KRaft (gere outro com kafka-storage.sh random-uuid).
+  KAFKA_CLUSTER_ID: "oUF6rOg3QT28-au2ggBgCQ"
