@@ -1,0 +1,3 @@
+# Scripts de shell e Makefile precisam de LF (CRLF quebra o sh e o make).
+*.sh      text eol=lf
+Makefile  text eol=lf

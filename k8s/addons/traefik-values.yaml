@@ -1,0 +1,34 @@
+# Valores do chart Helm do Traefik para o cluster kind local.
+#   helm repo add traefik https://traefik.github.io/charts
+#   helm upgrade --install traefik traefik/traefik -n traefik --create-namespace \
+#        -f k8s/addons/traefik-values.yaml
+#
+# O entrypoint "web" vira NodePort 30080, que o kind-config.yaml publica na
+# porta 80 do host.
+# Chart traefik 43.x (Traefik v3.8).
+service:
+  spec:
+    type: NodePort
+ports:
+  web:
+    nodePort: 30080
+  websecure:
+    expose:
+      default: false
+ingressClass:
+  enabled: true
+  isDefaultClass: true
+providers:
+  kubernetesIngress:
+    enabled: true
+  kubernetesGateway:
+    enabled: false
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 160Mi
+accessLog:
+  enabled: true

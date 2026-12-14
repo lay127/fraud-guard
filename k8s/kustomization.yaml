@@ -1,0 +1,44 @@
+# FraudGuard no Kubernetes:  kubectl apply -k k8s/
+#
+# Pré-requisitos (ver README): k8s/secret.env criado a partir de
+# k8s/secret.env.example, imagens fraud-guard/*:0.1.0 carregadas no cluster,
+# metrics-server e Traefik instalados (k8s/addons).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: fraud-guard
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: fraud-guard
+    includeSelectors: false
+
+resources:
+  - base/namespace.yaml
+  - base/configmap.yaml
+  # Dados
+  - data/redis.yaml
+  - data/kafka.yaml
+  - data/kafka-init-job.yaml
+  - data/transacoes-db.yaml
+  - data/predicoes-db.yaml
+  # Aplicação
+  - apps/inference.yaml
+  - apps/inference-hpa.yaml
+  - apps/gateway.yaml
+  - apps/api.yaml
+  - apps/worker.yaml
+  # Entrada
+  - ingress/ingress.yaml
+
+# Secret gerado de um arquivo fora do Git. O sufixo de hash no nome faz os
+# Deployments reiniciarem quando um valor muda.
+secretGenerator:
+  - name: fraud-guard-secrets
+    envs:
+      - secret.env
+
+configMapGenerator:
+  - name: wait-for-topic
+    files:
+      - apps/wait_for_topic.py

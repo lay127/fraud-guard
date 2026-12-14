@@ -1,0 +1,90 @@
+# Worker de Fraude: consome transacoes.lote (consumer group), chama a
+# inferência e grava no db_predicoes. Sem HTTP, logo sem Service.
+# Pode ter até 3 réplicas úteis (o tópico tem 3 partições).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  labels:
+    app: worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: worker
+  template:
+    metadata:
+      labels:
+        app: worker
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      # Tempo para terminar a mensagem em andamento após o SIGTERM.
+      terminationGracePeriodSeconds: 30
+      initContainers:
+        - name: wait-for-topic
+          image: fraud-guard/worker:0.1.0
+          imagePullPolicy: IfNotPresent
+          command: ["python", "/scripts/wait_for_topic.py"]
+          envFrom:
+            - configMapRef:
+                name: fraud-guard-config
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 96Mi
+      containers:
+        - name: worker
+          image: fraud-guard/worker:0.1.0
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: fraud-guard-config
+          env:
+            - name: DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: fraud-guard-secrets
+                  key: PREDICOES_DB_USER
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: fraud-guard-secrets
+                  key: PREDICOES_DB_PASSWORD
+            - name: DATABASE_URL
+              value: postgresql://$(DB_USER):$(DB_PASSWORD)@predicoes-db:5432/predicoes
+            - name: HEARTBEAT_FILE
+              value: /tmp/worker-alive
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 192Mi
+          # O worker atualiza o heartbeat a cada 5 s. Diferente do Compose
+          # (que só confere se o arquivo existe), aqui a probe falha se o
+          # arquivo ficar mais de 30 s sem atualizar: worker travado é reiniciado.
+          livenessProbe:
+            exec:
+              command:
+                - python
+                - -c
+                - "import os,sys,time; sys.exit(0 if time.time() - os.path.getmtime('/tmp/worker-alive') < 30 else 1)"
+            initialDelaySeconds: 15
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+      volumes:
+        - name: scripts
+          configMap:
+            name: wait-for-topic

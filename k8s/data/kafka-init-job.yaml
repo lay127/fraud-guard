@@ -1,0 +1,47 @@
+# Cria os tópicos (idempotente: --if-not-exists) e termina. Equivale ao
+# serviço kafka-init do Compose. Espera o broker responder antes de criar.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kafka-init
+  labels:
+    app: kafka-init
+spec:
+  backoffLimit: 6
+  template:
+    metadata:
+      labels:
+        app: kafka-init
+    spec:
+      enableServiceLinks: false
+      restartPolicy: OnFailure
+      containers:
+        - name: kafka-init
+          image: apache/kafka:4.3.2
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: fraud-guard-config
+          env:
+            - name: KAFKA_HEAP_OPTS
+              value: -Xmx128m
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              BIN=/opt/kafka/bin
+              until $BIN/kafka-topics.sh --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --list >/dev/null 2>&1; do
+                echo "aguardando o Kafka em $KAFKA_BOOTSTRAP_SERVERS..."; sleep 5
+              done
+              $BIN/kafka-topics.sh --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --create --if-not-exists \
+                --topic "$KAFKA_TOPIC_LOTES" --partitions "$KAFKA_TOPIC_LOTES_PARTITIONS" --replication-factor 1
+              $BIN/kafka-topics.sh --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --create --if-not-exists \
+                --topic "$KAFKA_TOPIC_DLQ" --partitions 1 --replication-factor 1
+              $BIN/kafka-topics.sh --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --list
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 320Mi
