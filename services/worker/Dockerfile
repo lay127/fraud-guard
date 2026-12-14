@@ -7,10 +7,12 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY worker.py .
+COPY *.py ./
 
 RUN useradd --uid 10001 --no-create-home app
 USER 10001
 
-# Sem HTTP: o healthcheck do Compose confere o arquivo de heartbeat.
+# Sem API HTTP: o healthcheck confere o arquivo de heartbeat.
+# Métricas Prometheus em :9100/metrics.
+EXPOSE 9100
 CMD ["python", "worker.py"]

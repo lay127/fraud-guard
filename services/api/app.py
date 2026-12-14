@@ -10,7 +10,6 @@ Garantias:
 
 import asyncio
 import json
-import logging
 import os
 from contextlib import asynccontextmanager
 
@@ -20,6 +19,8 @@ from fastapi import FastAPI, HTTPException, Response
 from prometheus_client import Counter, make_asgi_app
 from pydantic import BaseModel, Field
 
+from jsonlog import setup_logging
+
 DATABASE_URL = os.environ["DATABASE_URL"]
 KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
 KAFKA_TOPIC_LOTES = os.getenv("KAFKA_TOPIC_LOTES", "transacoes.lote")
@@ -27,8 +28,7 @@ STARTUP_RETRIES = int(os.getenv("STARTUP_RETRIES", "30"))
 # Menor que o timeout de 5 s do gateway para /lotes: a API responde 503 por conta própria.
 KAFKA_SEND_TIMEOUT_SECONDS = float(os.getenv("KAFKA_SEND_TIMEOUT_SECONDS", "4.0"))
 
-logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
-log = logging.getLogger("api")
+log = setup_logging("api")
 
 LOTES = Counter("api_lotes_total", "Lotes recebidos, por resultado.", ["resultado"])
 

@@ -7,18 +7,24 @@ Garantias:
 - Cada transação tem retry com backoff na inferência. O que falhar depois dos retries
   (e as mensagens inválidas) vai para a DLQ; o worker segue para o próximo lote.
 - Heartbeat em arquivo (HEARTBEAT_FILE) para o healthcheck do Compose.
+- Métricas Prometheus em :WORKER_METRICS_PORT/metrics (padrão 9100).
+- Coordenação (coordenacao.py): só a réplica líder (pg_advisory_lock) roda a agregação periódica.
 """
 
 import asyncio
 import json
-import logging
 import os
 import signal
+import time
 from pathlib import Path
 
 import asyncpg
 import httpx
 from aiokafka import AIOKafkaConsumer, AIOKafkaProducer, TopicPartition
+from prometheus_client import Counter, Histogram, start_http_server
+
+from coordenacao import coordenacao_loop
+from jsonlog import setup_logging
 
 DATABASE_URL = os.environ["DATABASE_URL"]
 KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
@@ -31,12 +37,19 @@ INFERENCE_MAX_RETRIES = int(os.getenv("INFERENCE_MAX_RETRIES", "3"))
 CONCURRENCY = int(os.getenv("WORKER_CONCURRENCY", "8"))
 HEARTBEAT_FILE = Path(os.getenv("HEARTBEAT_FILE", "/tmp/worker-alive"))
 STARTUP_RETRIES = int(os.getenv("STARTUP_RETRIES", "30"))
+METRICS_PORT = int(os.getenv("WORKER_METRICS_PORT", "9100"))
+COORDENACAO_ATIVA = os.getenv("AGREGACAO_ATIVA", "true").lower() == "true"
 
-logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO"),
-    format="%(asctime)s %(levelname)s [worker] %(message)s",
+log = setup_logging("worker")
+
+LOTES = Counter("worker_lotes_total", "Lotes processados, por status.", ["status"])
+TRANSACOES = Counter("worker_transacoes_total", "Transações processadas, por resultado.", ["resultado"])
+DLQ = Counter("worker_dlq_total", "Mensagens enviadas para a DLQ, por motivo.", ["motivo"])
+RETRIES = Counter("worker_inferencia_retries_total", "Novas tentativas de chamada à inferência.")
+LOTE_DURACAO = Histogram(
+    "worker_lote_duracao_seconds", "Tempo para processar um lote (inferência + banco).",
+    buckets=(0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30),
 )
-log = logging.getLogger("worker")
 
 DDL = """
 CREATE TABLE IF NOT EXISTS predicoes (
@@ -138,6 +151,7 @@ async def predict(client: httpx.AsyncClient, tx: dict) -> dict:
                 tx.get("transaction_id"), attempt, INFERENCE_MAX_RETRIES + 1, last_error,
             )
             if attempt <= INFERENCE_MAX_RETRIES:
+                RETRIES.inc()
                 await asyncio.sleep(0.2 * 2 ** (attempt - 1))
     raise RuntimeError(f"inferência indisponível após retries: {last_error}")
 
@@ -182,6 +196,8 @@ async def process_message(msg, pool, http, producer) -> None:
             raise ValueError("lote_id/transacoes inválidos")
     except (ValueError, KeyError, TypeError) as exc:
         log.error("mensagem_invalida origem=%s erro=%s -> DLQ", origem, exc)
+        LOTES.labels(status="invalido").inc()
+        DLQ.labels(motivo="mensagem_invalida").inc()
         await send_dlq(
             producer,
             (msg.key or b"sem-chave").decode(errors="replace"),
@@ -190,6 +206,7 @@ async def process_message(msg, pool, http, producer) -> None:
         )
         return
 
+    inicio = time.perf_counter()
     sem = asyncio.Semaphore(CONCURRENCY)
 
     async def one(tx: dict):
@@ -212,8 +229,13 @@ async def process_message(msg, pool, http, producer) -> None:
             ))
 
     await save_results(pool, lote_id, len(transacoes), rows, msg)
+    LOTE_DURACAO.observe(time.perf_counter() - inicio)
+    TRANSACOES.labels(resultado="ok").inc(len(rows))
+    TRANSACOES.labels(resultado="falha").inc(len(falhas))
 
     if falhas:
+        LOTES.labels(status="parcial").inc()
+        DLQ.labels(motivo="falha_inferencia").inc()
         # DLQ no mesmo formato de um lote (reprocessável): só as transações que falharam.
         await send_dlq(producer, lote_id, {
             "lote_id": lote_id,
@@ -225,6 +247,7 @@ async def process_message(msg, pool, http, producer) -> None:
         log.error("lote_parcial lote=%s sucesso=%s falhas=%s -> DLQ",
                   lote_id, len(rows), len(falhas))
     else:
+        LOTES.labels(status="concluido").inc()
         log.info("lote_concluido lote=%s transacoes=%s partition=%s offset=%s",
                  lote_id, len(rows), msg.partition, msg.offset)
 
@@ -235,6 +258,7 @@ async def main() -> None:
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop.set)
 
+    start_http_server(METRICS_PORT)
     hb = asyncio.create_task(heartbeat_loop(stop))
 
     async def open_pool():
@@ -272,8 +296,10 @@ async def main() -> None:
     pool = await retry_startup("PostgreSQL", open_pool, stop)
     producer = await retry_startup("Kafka (producer)", start_producer, stop)
     consumer = await retry_startup("Kafka (consumer)", start_consumer, stop)
-    log.info("worker pronto: grupo=%s topico=%s dlq=%s inferencia=%s",
-             CONSUMER_GROUP, TOPIC_LOTES, TOPIC_DLQ, INFERENCE_URL)
+    log.info("worker pronto: grupo=%s topico=%s dlq=%s inferencia=%s metricas=:%s",
+             CONSUMER_GROUP, TOPIC_LOTES, TOPIC_DLQ, INFERENCE_URL, METRICS_PORT)
+    coord = (asyncio.create_task(coordenacao_loop(DATABASE_URL, stop))
+             if COORDENACAO_ATIVA else None)
 
     try:
         async with httpx.AsyncClient(timeout=INFERENCE_TIMEOUT_SECONDS) as http:
@@ -288,6 +314,8 @@ async def main() -> None:
         log.info("encerrando worker")
         stop.set()
         await hb
+        if coord is not None:
+            await coord
         await consumer.stop()
         await producer.stop()
         await pool.close()

@@ -1,6 +1,7 @@
 .env
 .venv/
 __pycache__/
+.pytest_cache/
 
 # Segredos do Kubernetes (gerados de k8s/secret.env.example)
 k8s/secret.env

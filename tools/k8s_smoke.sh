@@ -25,18 +25,24 @@ check "Job kafka-init concluído" "$(kubectl -n "$NS" get job kafka-init -o json
 echo "== 2. Ingress -> gateway"
 check "GET /readyz pelo Ingress" "$(curl -s "$BASE_URL/readyz")" '"ready"'
 
-echo "== 3. Fluxo síncrono (gateway -> inferência -> Redis)"
-R1=$(curl -s "$BASE_URL/api/v1/predict" -H 'Content-Type: application/json' -d "$TX")
+echo "== 3. JWT e fluxo síncrono (gateway -> inferência -> Redis)"
+S0=$(curl -s -o /dev/null -w '%{http_code}' "$BASE_URL/api/v1/predict" -H 'Content-Type: application/json' -d "$TX")
+check "predição sem token -> 401" "$S0" '^401$'
+TOKEN=$(curl -s -X POST "$BASE_URL/api/v1/auth/token" -H 'Content-Type: application/json' -d '{"client_id":"smoke"}' \
+        | sed -n 's/.*"access_token": *"\([^"]*\)".*/\1/p')
+check "token de teste emitido" "$TOKEN" '.'
+AUTH="Authorization: Bearer $TOKEN"
+R1=$(curl -s "$BASE_URL/api/v1/predict" -H 'Content-Type: application/json' -H "$AUTH" -d "$TX")
 check "1ª predição devolve decisão" "$R1" '"decision"'
 check "1ª predição não veio do cache" "$R1" '"cached": *false'
-R2=$(curl -s "$BASE_URL/api/v1/predict" -H 'Content-Type: application/json' -d "$TX")
+R2=$(curl -s "$BASE_URL/api/v1/predict" -H 'Content-Type: application/json' -H "$AUTH" -d "$TX")
 check "2ª predição veio do cache" "$R2" '"cached": *true'
 
 echo "== 4. Fluxo assíncrono (gateway -> api -> Kafka -> worker -> db_predicoes)"
 LOTE="{\"lote_id\":\"$RUN\",\"transacoes\":[$TX]}"
-S1=$(curl -s -o /dev/null -w '%{http_code}' "$BASE_URL/api/v1/lotes" -H 'Content-Type: application/json' -d "$LOTE")
+S1=$(curl -s -o /dev/null -w '%{http_code}' "$BASE_URL/api/v1/lotes" -H 'Content-Type: application/json' -H "$AUTH" -d "$LOTE")
 check "POST lote -> 202" "$S1" '^202$'
-B2=$(curl -s -w ' HTTP%{http_code}' "$BASE_URL/api/v1/lotes" -H 'Content-Type: application/json' -d "$LOTE")
+B2=$(curl -s -w ' HTTP%{http_code}' "$BASE_URL/api/v1/lotes" -H 'Content-Type: application/json' -H "$AUTH" -d "$LOTE")
 check "reenvio idempotente -> 200 ja_recebido" "$B2" 'ja_recebido.*HTTP200'
 N=0
 for _ in $(seq 1 30); do

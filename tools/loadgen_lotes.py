@@ -53,9 +53,21 @@ def make_tx(unique_accounts: int) -> dict:
     }
 
 
+HEADERS = {"Content-Type": "application/json"}
+
+
+def obter_token(base_url: str) -> str:
+    """Pede um JWT de teste ao gateway (POST /api/v1/auth/token)."""
+    req = urllib.request.Request(
+        f"{base_url}/api/v1/auth/token", data=json.dumps({"client_id": "loadgen"}).encode(), headers=HEADERS
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.loads(resp.read())["access_token"]
+
+
 def post(url: str, payload: dict):
     body = json.dumps(payload).encode()
-    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(url, data=body, headers=HEADERS)
     start = time.perf_counter()
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
@@ -79,6 +91,7 @@ def main() -> None:
     p.add_argument("--contas", type=int, default=200, help="contas distintas (menos = mais cache)")
     p.add_argument("--prefixo", default=f"carga-{int(time.time())}", help="prefixo do lote_id")
     a = p.parse_args()
+    HEADERS["Authorization"] = f"Bearer {obter_token(a.url)}"
 
     if a.modo == "lotes":
         endpoint = f"{a.url}/api/v1/lotes"

@@ -5,7 +5,6 @@ Starter kit for the SDCN integrative project (adapted for FraudGuard).
 
 import hashlib
 import json
-import logging
 import os
 import time
 
@@ -19,6 +18,8 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from fastapi import FastAPI, HTTPException
 from prometheus_client import Counter, Histogram, make_asgi_app
 from pydantic import BaseModel, Field
+
+from jsonlog import setup_logging
 import redis
 
 MODEL_VERSION = os.getenv("MODEL_VERSION", "mock-1.0.0")
@@ -42,8 +43,7 @@ else:
         decode_responses=True,
     )
 
-logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
-log = logging.getLogger("inference")
+log = setup_logging("inference")
 
 PREDICTIONS = Counter(
     "predictions_total", "Predictions served, by label.", ["label"]

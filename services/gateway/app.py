@@ -2,7 +2,6 @@
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-import logging
 import os
 
 from fastapi import Depends, FastAPI, HTTPException, Response, status
@@ -20,6 +19,8 @@ from prometheus_client import Counter, Gauge, Histogram, make_asgi_app
 import pybreaker
 from pydantic import BaseModel, Field
 
+from jsonlog import setup_logging
+
 INFERENCE_URL = os.getenv("INFERENCE_URL", "http://inference:8000")
 TRANSACOES_URL = os.getenv("TRANSACOES_URL", "http://api:8000")
 REQUEST_TIMEOUT_SECONDS = float(os.getenv("REQUEST_TIMEOUT_SECONDS", "2.0"))
@@ -34,8 +35,7 @@ CB_RESET_TIMEOUT = int(os.getenv("CB_RESET_TIMEOUT", "15"))
 
 OTEL_ENDPOINT = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://jaeger:4318")
 
-logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
-log = logging.getLogger("gateway")
+log = setup_logging("gateway")
 
 # --- OpenTelemetry Setup ---
 resource = Resource.create({"service.name": "gateway"})

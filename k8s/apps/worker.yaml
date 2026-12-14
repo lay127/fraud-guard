@@ -1,6 +1,7 @@
 # Worker de Fraude: consome transacoes.lote (consumer group), chama a
-# inferência e grava no db_predicoes. Sem HTTP, logo sem Service.
-# Pode ter até 3 réplicas úteis (o tópico tem 3 partições).
+# inferência e grava no db_predicoes. Sem API HTTP: só expõe métricas em :9100.
+# Pode ter até 3 réplicas úteis (o tópico tem 3 partições). Com 2 réplicas, a
+# agregação periódica mostra a coordenação: só a que detém o pg_advisory_lock executa.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -8,7 +9,7 @@ metadata:
   labels:
     app: worker
 spec:
-  replicas: 1
+  replicas: 2
   selector:
     matchLabels:
       app: worker
@@ -62,6 +63,13 @@ spec:
               value: postgresql://$(DB_USER):$(DB_PASSWORD)@predicoes-db:5432/predicoes
             - name: HEARTBEAT_FILE
               value: /tmp/worker-alive
+            - name: WORKER_METRICS_PORT
+              value: "9100"
+            - name: AGREGACAO_INTERVALO_SECONDS
+              value: "15"
+          ports:
+            - name: metrics
+              containerPort: 9100
           resources:
             requests:
               cpu: 50m
@@ -88,3 +96,19 @@ spec:
         - name: scripts
           configMap:
             name: wait-for-topic
+---
+# Service headless: o Prometheus descobre cada réplica por DNS (um registro A por pod).
+apiVersion: v1
+kind: Service
+metadata:
+  name: worker
+  labels:
+    app: worker
+spec:
+  clusterIP: None
+  selector:
+    app: worker
+  ports:
+    - name: metrics
+      port: 9100
+      targetPort: metrics

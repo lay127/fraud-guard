@@ -80,3 +80,20 @@ spec:
     - name: http
       port: 8000
       targetPort: http
+---
+# Service headless só para o Prometheus: um registro DNS por réplica, assim o
+# painel de réplicas acompanha o HPA (o Service "inference" balanceia e mostraria 1).
+apiVersion: v1
+kind: Service
+metadata:
+  name: inference-pods
+  labels:
+    app: inference
+spec:
+  clusterIP: None
+  selector:
+    app: inference
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http

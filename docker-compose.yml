@@ -80,7 +80,9 @@ services:
 
   # Worker de Fraude: consome o tópico de lotes (consumer group),
   # pede o score à inferência e grava o resultado no db_predicoes.
-  # Sem HTTP: o healthcheck confere o arquivo de heartbeat /tmp/worker-alive.
+  # Sem API HTTP: o healthcheck confere o arquivo de heartbeat /tmp/worker-alive.
+  # Escale com `docker compose up -d --scale worker=3`: as réplicas dividem as
+  # partições do tópico e elegem um líder para a agregação periódica.
   worker:
     build: ./services/worker
     image: fraud-guard/worker:0.1.0
@@ -92,6 +94,12 @@ services:
       KAFKA_TOPIC_DLQ: ${KAFKA_TOPIC_DLQ}
       KAFKA_CONSUMER_GROUP: worker-fraude
       INFERENCE_URL: http://inference:8000
+      # Métricas Prometheus em worker:9100/metrics (sem porta publicada no host).
+      WORKER_METRICS_PORT: "9100"
+      # Coordenação: só a réplica que detém o pg_advisory_lock roda a agregação.
+      AGREGACAO_INTERVALO_SECONDS: "15"
+    expose:
+      - "9100"
     depends_on:
       predicoes-db:
         condition: service_healthy
@@ -109,6 +117,17 @@ services:
   # ---------------------------------------------------------------------------
   # Infraestrutura
   # ---------------------------------------------------------------------------
+
+  # Jaeger (all-in-one): recebe os traces OTLP do gateway e da inferência.
+  # Sem ele, o exportador do OpenTelemetry registra erro a cada envio. UI em localhost:16686.
+  jaeger:
+    image: jaegertracing/all-in-one:1.60
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"
+    expose:
+      - "4318"
 
   # Redis: cache de predições (TTL) e lock distribuído.
   cache:

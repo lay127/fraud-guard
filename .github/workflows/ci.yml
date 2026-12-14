@@ -1,0 +1,107 @@
+# CI/CD do FraudGuard: testes, contrato OpenAPI e imagens Docker.
+#
+# - Em todo push e pull request: testes (pytest, com PostgreSQL para a coordenação),
+#   verificação do OpenAPI versionado e build das 4 imagens.
+# - Em push na main e em tags: publica as imagens no GitHub Container Registry
+#   (ghcr.io/<dono>/fraud-guard-<serviço>), com tag do commit e, em tags git, a versão.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  testes:
+    name: Testes e contrato OpenAPI
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17.7-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ci -d ci"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            services/*/requirements.txt
+            requirements-dev.txt
+
+      - name: Instalar dependências dos serviços
+        run: |
+          pip install -r services/inference/requirements.txt \
+                      -r services/gateway/requirements.txt \
+                      -r services/api/requirements.txt \
+                      -r services/worker/requirements.txt \
+                      -r requirements-dev.txt
+
+      - name: Testes (pytest)
+        env:
+          TEST_DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+        run: python -m pytest -v tests
+
+      - name: OpenAPI versionado está atualizado
+        run: python tools/export_openapi.py --check
+
+  imagens:
+    name: Imagem ${{ matrix.servico }}
+    needs: testes
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        servico: [gateway, inference, api, worker]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Login no GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tags da imagem
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/fraud-guard-${{ matrix.servico }}
+          tags: |
+            type=sha,prefix=
+            type=ref,event=tag
+            type=raw,value=main,enable=${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build (e push fora de pull requests)
+        uses: docker/build-push-action@v7
+        with:
+          context: services/${{ matrix.servico }}
+          push: ${{ github.event_name == 'push' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.servico }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.servico }}

@@ -37,11 +37,13 @@ fraud-guard/
 │   └── worker/         # consumidor do broker que processa os lotes
 ├── k8s/                # manifestos Kubernetes
 ├── observability/      # configuração de Prometheus, Grafana e OpenTelemetry
-├── tools/              # utilitários (gerador de carga)
+├── tools/              # utilitários (gerador de carga, exportação do OpenAPI)
+├── tests/              # testes automatizados (pytest)
 ├── docs/
+│   ├── openapi/        # contrato síncrono (OpenAPI 3) do gateway, inferência e api
 │   ├── proposta/       # proposta do Checkpoint 1 e diagrama
 │   └── starter-kit.md  # README original do starter kit
-├── .github/workflows/  # pipelines de CI
+├── .github/workflows/  # CI: testes, contrato OpenAPI e imagens no GHCR
 ├── docker-compose.yml
 └── .env.example
 ```
@@ -79,19 +81,24 @@ cria os tópicos e só então sobem os serviços que dependem deles.
 # Uma transação de exemplo
 TX='{"transaction_id":"tx-1","account_id":"acc-42","amount":250.0,"timestamp":"2026-12-04T10:00:00Z","merchant":"Supermercado Central","merchant_category":"mercado","channel":"pos","location":"Belo Horizonte-BR"}'
 
+# JWT: sem token o gateway responde 401; o token de teste vem de /api/v1/auth/token
+curl -s -o /dev/null -w '%{http_code}\n' localhost:8080/api/v1/predict -H 'Content-Type: application/json' -d "$TX"   # 401
+TOKEN=$(curl -s -X POST localhost:8080/api/v1/auth/token | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+AUTH="Authorization: Bearer $TOKEN"
+
 # Fluxo síncrono pelo gateway (a 2ª chamada volta com "cached": true)
-curl -s localhost:8080/api/v1/predict -H 'Content-Type: application/json' -d "$TX"
-curl -s localhost:8080/api/v1/predict -H 'Content-Type: application/json' -d "$TX"
+curl -s localhost:8080/api/v1/predict -H 'Content-Type: application/json' -H "$AUTH" -d "$TX"
+curl -s localhost:8080/api/v1/predict -H 'Content-Type: application/json' -H "$AUTH" -d "$TX"
 
 # Fluxo assíncrono: gateway -> API -> Kafka -> worker -> db_predicoes
-curl -s localhost:8080/api/v1/lotes -H 'Content-Type: application/json' \
+curl -s localhost:8080/api/v1/lotes -H 'Content-Type: application/json' -H "$AUTH" \
      -d '{"lote_id":"demo-1","transacoes":['"$TX"']}'          # 202 publicado
-curl -s localhost:8080/api/v1/lotes -H 'Content-Type: application/json' \
+curl -s localhost:8080/api/v1/lotes -H 'Content-Type: application/json' -H "$AUTH" \
      -d '{"lote_id":"demo-1","transacoes":['"$TX"']}'          # 200 ja_recebido (idempotente)
 docker compose exec predicoes-db psql -U predicoes -d predicoes \
      -c 'select lote_id, transaction_id, decision, risk_score, cached from predicoes'
 
-# Geradores de carga (pelo gateway; ver --help)
+# Geradores de carga (pelo gateway, pedem o token sozinhos; ver --help)
 python3.12 tools/loadgen_lotes.py --lotes 50 --tamanho 20 --prefixo carga
 python3.12 tools/loadgen_lotes.py --modo predict --total 500 --concurrency 16
 python3.12 tools/loadgen.py --duration 20     # direto na inferência (HPA)
@@ -113,6 +120,58 @@ docker compose exec predicoes-db psql -U predicoes -d predicoes -c 'select 1'
 Para parar: `docker compose down` (ou `docker compose down -v` para apagar os
 dados). Para o Kubernetes, veja a seção
 [Como implantar (Kubernetes)](#como-implantar-kubernetes).
+
+### Coordenação: agregação periódica com eleição de líder (U02)
+
+O worker roda uma tarefa *singleton*: a cada `AGREGACAO_INTERVALO_SECONDS`
+recalcula o resumo de risco por conta (tabela `resumo_contas` no
+`db_predicoes`, janela de `AGREGACAO_JANELA_HORAS`). Para que só **uma**
+réplica a execute, cada worker disputa um `pg_try_advisory_lock` numa conexão
+dedicada (`services/worker/coordenacao.py`). O lock é de sessão e funciona
+como *lease*: se o líder cair, a conexão fecha, o PostgreSQL libera o lock e
+outra réplica assume no ciclo seguinte.
+
+```sh
+docker compose up -d --scale worker=3 --wait
+docker compose logs worker | grep -E 'coordenacao_|agregacao_'   # 1 líder, 2 seguidores
+# Prova: cada execução registra a instância; só uma aparece por período
+docker compose exec predicoes-db psql -U predicoes -d predicoes -c \
+  "select instancia, count(*), min(inicio), max(fim) from execucoes_agregacao group by 1 order by 3"
+# Failover: derrube o líder e repita a consulta após ~30 s
+docker kill <container-do-lider>
+```
+
+### Métricas e logs estruturados (U07)
+
+- Todos os serviços expõem `/metrics` no formato Prometheus. O worker, que não
+  tem API HTTP, publica em `worker:9100/metrics`: `worker_lotes_total`,
+  `worker_transacoes_total`, `worker_dlq_total`,
+  `worker_inferencia_retries_total`, `worker_lote_duracao_seconds`,
+  `worker_coordenacao_lider` e `worker_agregacoes_total`.
+- Os logs saem em JSON, uma linha por evento (`ts`, `level`, `service`,
+  `instance`, `msg` e campos extras). Com o OpenTelemetry ativo, cada linha
+  inclui `trace_id` e `span_id` do span corrente (`services/*/jsonlog.py`).
+  `LOG_FORMAT=text` volta ao formato legível em desenvolvimento.
+
+### Contrato síncrono (OpenAPI) e testes
+
+```sh
+python tools/export_openapi.py          # gera docs/openapi/{gateway,inference,api}.json
+python tools/export_openapi.py --check  # o CI falha se o contrato versionado estiver desatualizado
+pip install -r requirements-dev.txt
+python -m pytest tests                   # o teste de coordenação usa TEST_DATABASE_URL (PostgreSQL)
+```
+
+Ao mudar uma rota ou um modelo de dados de um serviço HTTP, rode
+`python tools/export_openapi.py` e versione os JSON junto com a mudança.
+
+### CI/CD (GitHub Actions)
+
+`.github/workflows/ci.yml` roda em todo push e pull request: testes com um
+PostgreSQL de serviço, verificação do OpenAPI e build das quatro imagens. Em
+push na `main` e em tags, publica as imagens em
+`ghcr.io/lay127/fraud-guard-<serviço>` com a tag do commit (e a tag git, como
+`entrega-final`).
 
 ### Segredos e versões
 
@@ -279,8 +338,10 @@ Os mesmos testes do Compose também funcionam trocando `localhost:8080` por
 
 ```sh
 TX='{"transaction_id":"tx-1","account_id":"acc-42","amount":250.0,"timestamp":"2026-12-04T10:00:00Z","merchant":"Supermercado Central","merchant_category":"mercado","channel":"pos","location":"Belo Horizonte-BR"}'
-curl -s localhost/api/v1/predict -H 'Content-Type: application/json' -d "$TX"
-curl -s localhost/api/v1/lotes -H 'Content-Type: application/json' -d '{"lote_id":"k8s-1","transacoes":['"$TX"']}'
+TOKEN=$(curl -s -X POST localhost/api/v1/auth/token | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+AUTH="Authorization: Bearer $TOKEN"
+curl -s localhost/api/v1/predict -H 'Content-Type: application/json' -H "$AUTH" -d "$TX"
+curl -s localhost/api/v1/lotes -H 'Content-Type: application/json' -H "$AUTH" -d '{"lote_id":"k8s-1","transacoes":['"$TX"']}'
 kubectl -n fraud-guard exec predicoes-db-0 -- psql -U predicoes -d predicoes \
      -c 'select lote_id, transaction_id, decision, risk_score from predicoes'
 ```
@@ -302,7 +363,7 @@ de 2 min depois que a carga acaba.
 ```sh
 kubectl -n fraud-guard delete pod -l app=inference          # Deployment recria
 kubectl -n fraud-guard scale deploy/cache --replicas=0       # inferência fica NotReady;
-curl -s localhost/api/v1/predict -H 'Content-Type: application/json' -d "$TX"  # gateway usa fallback-rule-v1
+curl -s localhost/api/v1/predict -H 'Content-Type: application/json' -H "$AUTH" -d "$TX"  # gateway usa fallback-rule-v1
 kubectl -n fraud-guard scale deploy/cache --replicas=1
 kubectl -n fraud-guard delete pod predicoes-db-0             # dados ficam no PVC
 ```
