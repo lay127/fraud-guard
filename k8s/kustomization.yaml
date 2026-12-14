@@ -30,6 +30,10 @@ resources:
   - apps/worker.yaml
   # Entrada
   - ingress/ingress.yaml
+  # Observabilidade
+  - observability/jaeger.yaml
+  - observability/prometheus.yaml
+  - observability/grafana.yaml
 
 # Secret gerado de um arquivo fora do Git. O sufixo de hash no nome faz os
 # Deployments reiniciarem quando um valor muda.

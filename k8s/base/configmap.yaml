@@ -26,3 +26,8 @@ data:
   KAFKA_CONSUMER_GROUP: "worker-fraude"
   # Não é segredo: identifica o cluster KRaft (gere outro com kafka-storage.sh random-uuid).
   KAFKA_CLUSTER_ID: "oUF6rOg3QT28-au2ggBgCQ"
+
+  # Observabilidade e Resiliência
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"
+  CB_FAIL_MAX: "3"
+  CB_RESET_TIMEOUT: "15"
