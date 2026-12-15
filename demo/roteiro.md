@@ -49,7 +49,7 @@ kubectl port-forward svc/jaeger 16686:16686 >/dev/null &
 ## Roteiro
 
 <table>
-<tr><th>#</th><th>Passo</th><th>Comando e resultado esperado</th></tr>
+<tr><th>#</th><th>Passo</th><th>Comando e resultado esperado</th><th>Quem conduz</th></tr>
 <tr valign="top"><td>1</td><td>Arquitetura implementada (diagrama)</td><td>
 
 ```mermaid
@@ -68,7 +68,7 @@ flowchart LR
 
 Caminho síncrono: gateway, inference e Redis. Caminho assíncrono: gateway, API, Kafka, worker e banco. O worker também chama a inference, e o que falha vai para a DLQ.
 
-</td></tr>
+</td><td>Layla</td></tr>
 <tr valign="top"><td>2</td><td>Sistema no ar (<code>kubectl get pods,svc,hpa</code>)</td><td>
 
 ```bash
@@ -77,7 +77,7 @@ kubectl get pods,svc,hpa,ingress
 
 Esperado: pods `Running` e `Ready`, o Job `kafka-init` como `Completed`, e o HPA `inference` (2 a 5) com a CPU preenchida, não `<unknown>`.
 
-</td></tr>
+</td><td>Alice</td></tr>
 <tr valign="top"><td>3</td><td>Requisição sem token rejeitada (401) e com token aceita</td><td>
 
 ```bash
@@ -92,7 +92,7 @@ curl -i $GW/api/v1/predict -H "$AUTH" -H 'Content-Type: application/json' -d @tx
 
 Esperado: a primeira chamada retorna **401** e a última, **200** com a decisão. O `/api/v1/auth/token` é um emissor de teste, que entrega token a quem pedir.
 
-</td></tr>
+</td><td>Glória</td></tr>
 <tr valign="top"><td>4</td><td>Predição síncrona e repetição servida pelo cache</td><td>
 
 ```bash
@@ -106,7 +106,7 @@ kubectl exec deploy/cache -- redis-cli TTL "$K"
 
 Esperado: 1ª resposta com `"cached": false`, 2ª com `"cached": true` e o mesmo `risk_score`. O TTL mostra os segundos restantes de uma chave do cache (máximo 300).
 
-</td></tr>
+</td><td>Glória</td></tr>
 <tr valign="top"><td>5</td><td>Lote assíncrono: broker, worker e histórico no banco</td><td>
 
 ```bash
@@ -120,7 +120,7 @@ kubectl exec predicoes-db-0 -- psql -U predicoes -d predicoes -c \
 
 Esperado: **202** `publicado`; o log da API mostra a publicação no Kafka, o do worker mostra partição e offset consumidos, e o banco tem **2 linhas**.
 
-</td></tr>
+</td><td>Alice</td></tr>
 <tr valign="top"><td>6</td><td>Mensagem reentregue sem duplicar resultado (idempotência)</td><td>
 
 Entrega a mesma mensagem de novo, direto no tópico do Kafka, para o worker processá-la outra vez:
@@ -146,26 +146,39 @@ curl -i $GW/api/v1/lotes -H "$AUTH" -H 'Content-Type: application/json' -d @lote
 
 Esperado: **200** `ja_recebido`.
 
-</td></tr>
+</td><td>Alice</td></tr>
 <tr valign="top"><td>7</td><td>Mecanismo de coordenação: só uma instância executa a tarefa</td><td>
 
+Cada réplica do worker disputa um `pg_try_advisory_lock` no PostgreSQL; só quem obtém o lock (o líder) roda a agregação periódica (a cada 15 s) e registra cada execução em `execucoes_agregacao`.
+
 ```bash
-# 1. Garante 3 réplicas e mostra quem é o líder do grupo Kafka e qual partição cada pod assumiu
+# 1. Três réplicas: 1 líder e 2 seguidores
 kubectl scale deploy/worker --replicas=3
 kubectl rollout status deploy/worker
-kubectl logs -l app=worker --tail=-1 --prefix | grep -E "Elected group leader|Setting newly assigned partitions"
+kubectl logs -l app=worker -c worker --tail=-1 --prefix \
+  | grep -E "coordenacao_lider_eleito|coordenacao_seguidor_aguardando"
 
-# 2. Captura o nome do pod que foi eleito líder e o derruba (Failover)
-LIDER=$(kubectl logs -l app=worker --tail=-1 --prefix | grep "Elected group leader" | tail -1 | cut -d'/' -f2)
-echo "Derrubando pod líder do grupo: $LIDER"
+# 2. Prova no banco: as execuções vêm de uma instância por vez, sem sobreposição
+agreg() { kubectl exec predicoes-db-0 -- psql -U predicoes -d predicoes -c \
+  "select instancia, count(*), min(inicio), max(fim)
+     from execucoes_agregacao group by 1 order by 3"; }
+sleep 20; agreg
+
+# 3. Failover: derruba o líder atual (o pod que fez a última execução)
+LIDER=$(kubectl exec predicoes-db-0 -- psql -U predicoes -d predicoes -tAc \
+  "select instancia from execucoes_agregacao order by fim desc limit 1")
+echo "Líder atual: $LIDER"
 kubectl delete pod "$LIDER"
 
-# 3. Aguarda o rebalanceamento e mostra o novo líder eleito assumindo as partições
-sleep 15
-kubectl logs -l app=worker --tail=20 --prefix | grep -E "Elected group leader|Setting newly assigned partitions"
+# 4. Outra réplica assume o lock no ciclo seguinte (até ~15 s)
+sleep 20
+kubectl logs -l app=worker -c worker --since=1m --prefix | grep coordenacao_lider_eleito
+agreg
 ```
 
-</td></tr>
+Esperado: no item 1, **uma** linha `coordenacao_lider_eleito` e **duas** `coordenacao_seguidor_aguardando`. Na consulta, cada instância aparece num intervalo de tempo próprio: os intervalos `min(inicio)`–`max(fim)` não se sobrepõem. Depois de apagar o líder, outro pod registra `coordenacao_lider_eleito` (medido entre 1 e 15 s) e passa a aparecer na consulta, com `min(inicio)` depois do `max(fim)` do líder antigo. O pod recriado entra como seguidor, então continua havendo um único líder.
+
+</td><td>Layla</td></tr>
 <tr valign="top"><td>8</td><td>Carga com gerador nomeado e HPA aumentando réplicas</td><td>
 
 Gerador de carga: `tools/loadgen_lotes.py`. Abrir o painel `http://localhost:3000/d/fraudguard-obs` e dois novos terminais na raiz do repositório.
@@ -181,7 +194,7 @@ python3 tools/loadgen_lotes.py --url http://localhost --modo predict \
 
 Esperado: a CPU passa de 60% e as réplicas sobem de 2 em direção a 5, no terminal B e no painel de réplicas. A redução só começa cerca de 2 min após o fim da carga.
 
-</td></tr>
+</td><td>Layla</td></tr>
 <tr valign="top"><td>9</td><td>Derrubar um pod e mostrar a recuperação</td><td>
 
 Com a carga do passo 8 ainda rodando, no terminal A:
@@ -193,7 +206,7 @@ kubectl get pods -l app=inference -w      # Ctrl+C quando o novo pod estiver Rea
 
 Esperado: um pod novo é criado e fica `Ready`. No Grafana, acompanhar a latência p95, que pode oscilar; com as demais réplicas e o retry, pode não haver erro algum. Depois, interromper a carga no terminal C com `Ctrl+C`.
 
-</td></tr>
+</td><td>Layla</td></tr>
 <tr valign="top"><td>10</td><td>Falha de dependência: circuit breaker, retry ou timeout em ação</td><td>
 
 Com a inference fora, o `/readyz` do gateway falha e em cerca de 15 s ele sai do Ingress. Por isso este passo acessa o pod do gateway direto, por `port-forward`, **aberto antes** de derrubar a inference.
@@ -226,7 +239,7 @@ kubectl logs deploy/gateway --since=1m | grep circuit_breaker
 
 Esperado: `from=open to=half-open` e `from=half-open to=closed`. O circuito só fecha quando chega uma requisição, não sozinho.
 
-</td></tr>
+</td><td>Glória</td></tr>
 <tr valign="top"><td>11</td><td>Dashboard Grafana e um trace distribuído</td><td>
 
 ```bash
@@ -241,7 +254,7 @@ Grafana: `http://localhost:3000/d/fraudguard-obs` (taxa, erros/fallback, latênc
 
 Copie o `trace_id` da linha do log e abra `http://localhost:16686/trace/<trace_id>`: o trace mostra gateway → inference.
 
-</td></tr>
+</td><td>Glória</td></tr>
 <tr valign="top"><td>12</td><td>Segredos fora do código (Secret/.env)</td><td>
 
 ```bash
@@ -253,7 +266,7 @@ git grep -niI password -- k8s docker-compose.yml
 
 Esperado: o Secret `fraud-guard-secrets-<hash>` existe; `.env` e `k8s/secret.env` são ignorados; só os `*.example` (valores de desenvolvimento) são versionados; aplicações e bancos leem senhas de Secret ou variável. **Exceção:** o Grafana tem `admin`/`admin` em `k8s/observability/grafana.yaml`.
 
-</td></tr>
+</td><td>Alice</td></tr>
 </table>
 
 ## Encerramento
