@@ -18,7 +18,7 @@ persistido e resultados repetidos são servidos do cache.
 
 ## Entrega final
 
-- **Relatório técnico:** PDF entregue no Canvas (6 a 10 páginas, modelo da disciplina).
+- **Relatório técnico:** [`docs/relatorio-final.pdf`](docs/relatorio-final.pdf)
 - **Roteiro da demonstração:** [`demo/roteiro.md`](demo/roteiro.md)
   (Kubernetes, reprodutível); demo em sala do Checkpoint 2:
   [`demo/roteiro-checkpoint2-sala.md`](demo/roteiro-checkpoint2-sala.md)
