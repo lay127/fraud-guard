@@ -11,9 +11,23 @@ real) ou enviadas em **lotes assíncronos** para reanálise em segundo plano. O
 serviço de inferência escala conforme a carga, o histórico de predições fica
 persistido e resultados repetidos são servidos do cache.
 
-> Status: **rumo à entrega final**. Os serviços rodam no Docker Compose
-> (Checkpoint 2) e no Kubernetes (kind), com Kafka, PostgreSQL, Redis,
-> Ingress, ConfigMap/Secret e HPA na inferência.
+> Status: **entrega final concluída** (tag `entrega-final`). Os serviços rodam
+> no Docker Compose (Checkpoint 2) e no Kubernetes (kind), com Kafka,
+> PostgreSQL, Redis, Ingress, ConfigMap/Secret, HPA na inferência e
+> observabilidade com Prometheus, Grafana e Jaeger.
+
+## Entrega final
+
+- **Relatório técnico:** _link do PDF (preencher)_
+- **Vídeo da demonstração (até 10 min):** _link do vídeo (preencher)_
+- **Roteiro da demonstração:** [`demo/roteiro.md`](demo/roteiro.md)
+  (Kubernetes, reprodutível); demo em sala do Checkpoint 2:
+  [`demo/roteiro-checkpoint2-sala.md`](demo/roteiro-checkpoint2-sala.md)
+- **Resultados no Kubernetes (kind, 1 nó):** testes de fumaça 18/18 OK;
+  20.000 predições pelo Ingress com 99,9% de sucesso a ~7,3 req/s
+  (p50/p95 ≈ 2,1/2,4 s com 16 requisições simultâneas); HPA da inferência
+  de 2 a 5 réplicas; pod da inferência recriado em ~13 s; *failover* do
+  líder do worker entre 1,1 s e 10,4 s.
 
 ## Stack
 
@@ -39,6 +53,7 @@ fraud-guard/
 ├── observability/      # configuração de Prometheus, Grafana e OpenTelemetry
 ├── tools/              # utilitários (gerador de carga, exportação do OpenAPI)
 ├── tests/              # testes automatizados (pytest)
+├── demo/               # roteiros da demonstração (entrega final e Checkpoint 2)
 ├── docs/
 │   ├── openapi/        # contrato síncrono (OpenAPI 3) do gateway, inferência e api
 │   ├── proposta/       # proposta do Checkpoint 1 e diagrama
