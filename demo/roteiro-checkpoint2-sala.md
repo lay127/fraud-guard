@@ -8,13 +8,13 @@ O professor cobra estes 5 itens no Checkpoint 2:
 4. Há um Dockerfile por serviço, o `.env` fica fora do Git e o `.env.example` é versionado.
 5. O README traz o passo a passo de execução.
 
-Duração: cerca de 5 a 7 minutos. Cada integrante conduz pelo menos um bloco.
+Duração: cerca de 5 a 7 minutos.
 
 ---
 
 ## Antes da aula (no dia anterior)
 
-- Use a máquina que tem Docker. O notebook da Layla funciona, mas precisa do Docker Desktop aberto.
+- Use uma máquina com Docker e deixe o Docker Desktop aberto.
 - No Windows, rode tudo no **Git Bash**, porque os comandos `curl` abaixo não funcionam no PowerShell.
 - Faça um ensaio completo e deixe as imagens já construídas, para não depender da internet da sala:
   ```sh
@@ -28,7 +28,7 @@ Duração: cerca de 5 a 7 minutos. Cada integrante conduz pelo menos um bloco.
 
 ---
 
-## Bloco 1: repositório e arquitetura (Layla, cerca de 1 min)
+## Bloco 1: repositório e arquitetura (cerca de 1 min)
 
 1. No GitHub, mostre a **tag `checkpoint-2`** (Tags → checkpoint-2).
 2. Mostre o diagrama: o caminho síncrono (cliente → gateway → inferência → Redis) e o assíncrono (gateway → API → Kafka → worker → PostgreSQL).
@@ -39,7 +39,7 @@ Duração: cerca de 5 a 7 minutos. Cada integrante conduz pelo menos um bloco.
 
 **Fala curta:** "São 4 serviços e um banco por serviço. Os segredos ficam no `.env`, que não vai para o Git."
 
-## Bloco 2: subir tudo do zero (Alice, cerca de 2 min)
+## Bloco 2: subir tudo do zero (cerca de 2 min)
 
 ```sh
 git clone https://github.com/lay127/fraud-guard && cd fraud-guard
@@ -52,7 +52,7 @@ docker compose ps
 
 **Fala curta:** "O `--wait` só termina quando todos os healthchecks passam. O `depends_on` garante a ordem de subida."
 
-## Bloco 3: predição síncrona pelo gateway (Glória, cerca de 1,5 min)
+## Bloco 3: predição síncrona pelo gateway (cerca de 1,5 min)
 
 ```sh
 TX='{"transaction_id":"tx-1","account_id":"acc-42","amount":250.0,"timestamp":"2026-12-04T10:00:00Z","merchant":"Supermercado Central","merchant_category":"mercado","channel":"pos","location":"Belo Horizonte-BR"}'
@@ -69,7 +69,7 @@ curl -s localhost:8080/api/v1/predict -H 'Content-Type: application/json' -H "$A
 
 **Resultado esperado:** primeiro `401`. Depois, a resposta traz `risk_score` e `decision`. Na segunda chamada aparece `"cached": true`, porque o resultado veio do Redis.
 
-## Bloco 4: lote pelo broker (Layla, cerca de 2 min)
+## Bloco 4: lote pelo broker (cerca de 2 min)
 
 ```sh
 curl -s localhost:8080/api/v1/lotes -H 'Content-Type: application/json' -H "$AUTH" \

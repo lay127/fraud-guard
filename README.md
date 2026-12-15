@@ -19,7 +19,6 @@ persistido e resultados repetidos são servidos do cache.
 ## Entrega final
 
 - **Relatório técnico:** _link do PDF (preencher)_
-- **Vídeo da demonstração (até 10 min):** _link do vídeo (preencher)_
 - **Roteiro da demonstração:** [`demo/roteiro.md`](demo/roteiro.md)
   (Kubernetes, reprodutível); demo em sala do Checkpoint 2:
   [`demo/roteiro-checkpoint2-sala.md`](demo/roteiro-checkpoint2-sala.md)
